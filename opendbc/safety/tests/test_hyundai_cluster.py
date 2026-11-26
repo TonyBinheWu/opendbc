@@ -30,11 +30,11 @@ class TestHyundaiClusterSync(unittest.TestCase):
     return bool(accepted and self.safety.safety_tx_consumed_hook(packet))
 
   def test_every_cluster_uses_original_counter_crc_and_protected_bits(self):
-    for addr in MESSAGES:
-      self.safety.set_safety_hooks(28, 8 | 16384)
+    for param, addr in itertools.product((8 | 16384, 8 | 16384 | 32768, 8 | 1024 | 16384 | 32768), MESSAGES):
+      self.safety.set_safety_hooks(28, param)
       self.safety.init_tests()
       self.safety.set_timer(1000)
-      host = self.packet(addr, 0, changes={"COUNTER": 10})
+      host = self.packet(addr, 0, raw=bytes([0x5A] * self.packer.dbc.addr_to_msg[addr].size), changes={"COUNTER": 10})
       self.assertTrue(self.consume(host))
       original = self.packet(addr, 2, raw=bytes([0xA5] * self.packer.dbc.addr_to_msg[addr].size), changes={"COUNTER": 249})
       before = self.data(original)
@@ -60,6 +60,27 @@ class TestHyundaiClusterSync(unittest.TestCase):
         0x1EA: (),
         0x200: (),
       }[addr]
+      if (param & 1024) and (param & 32768):
+        fields += {
+          0x161: (
+            "LKA_ICON",
+            "TARGET",
+            "TARGET_DISTANCE",
+            "LANELINE_LEFT_POSITION",
+            "LANELINE_RIGHT_POSITION",
+            "LANELINE_CURVATURE",
+            "DISTANCE_SPACING",
+            "DISTANCE_LEAD",
+            "DISTANCE_CAR",
+            "HDA_ICON",
+            "NAV_ICON",
+            "LCA_LEFT_ICON",
+            "LCA_RIGHT_ICON",
+            "BACKGROUND",
+            "CAR_CIRCLE",
+          ),
+          0x162: ("LEAD_DISTANCE", "LEAD_LATERAL", "LEAD_ALT_DISTANCE", "LEAD_ALT_LATERAL"),
+        }.get(addr, ())
       expected = bytearray(before)
       from opendbc.can.packer import set_value
       from opendbc.can.parser import get_raw_value
@@ -67,9 +88,11 @@ class TestHyundaiClusterSync(unittest.TestCase):
       for key in fields:
         sig = self.packer.dbc.addr_to_msg[addr].sigs[key]
         set_value(expected, sig, get_raw_value(self.data(host), sig))
+      if addr == 0x200 and (param & 1024) and (param & 32768):
+        expected[4] = (expected[4] & 0xF8) | (self.data(host)[4] & 7)
       expected = overlay(self.packer.dbc, addr, expected, {})
-      self.assertEqual(after, expected)
-      if addr in (0x1EA, 0x200):
+      self.assertEqual(after, expected, (param, hex(addr)))
+      if addr == 0x1EA or (addr == 0x200 and not (param & 1024 and param & 32768)):
         self.assertEqual(after, before)
 
   def test_timeout_boundary_wrap_and_missing_host_preserve_original(self):

@@ -114,6 +114,69 @@ class TestFormosaCluster(unittest.TestCase):
     self.assertEqual(decoded.vl[0x162]["LEAD_LEFT"], 0)
     self.assertEqual(decoded.vl[0x162]["LEAD_RIGHT"], 6)
 
+  def test_sorento_tracks_are_fresh_distinct_and_never_replace_stock_classes(self):
+    self.cp.carFingerprint = "KIA_SORENTO_2024"
+    self.cp.flags |= int(HyundaiFlags.CCNC)
+    self.cp.openpilotLongitudinalControl = True
+    configure(self.cp, True)
+    self.assertTrue(self.cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SORENTO_CLUSTER)
+    self.cc.hudControl.setSpeed = 20
+    self.cc.longActive = True
+    self.cs.out.canValid = True
+    self.cs.out.cruiseState = SimpleNamespace(available=True, enabled=True)
+    self.cs.out.steeringAngleDeg = -9
+    ctx = structs.CarControlSP()
+    ctx.leadOne = structs.LeadData(status=True, radar=True, dRel=24.3, yRel=1.2)
+    ctx.leadTwo = structs.LeadData(status=True, modelProb=0.9, dRel=41.6, yRel=-2)
+    ctx.clusterHud = structs.ClusterHud(radarTime=self.now, modelTime=self.now, navTime=self.now, navigating=True, leftLine=-1.8, rightLine=1.8, changing=1)
+    self.receive("CCNC_0x161", {"ALERTS_1": 3})
+    self.receive("CCNC_0x162")
+    self.receive("LFAHDA_CLUSTER")
+    self.receive("ADRV_0x200", {"SET_ME_3A": 0xF9})
+
+    def decoded():
+      packets = ClusterDisplay().messages(self.parser, self.cp, self.cc, self.cs, True, self.now, ctx)
+      result = CANParser("hyundai_canfd_generated", [(name, 0) for name in MESSAGES.values()], 0)
+      result.update([(self.now, packets)])
+      return result.vl
+
+    view = decoded()
+    base, objects = view[0x161], view[0x162]
+    self.assertEqual(view[0x200]["SET_ME_3A"], 0xFB)
+    for field, value in {
+      "NAV_ICON": 2,
+      "SETSPEED_SPEED": 72,
+      "ALERTS_1": 3,
+      "TARGET": 1,
+      "CAR_CIRCLE": 1,
+      "LANELINE_LEFT_POSITION": 15,
+      "LANELINE_RIGHT_POSITION": 15,
+      "LCA_RIGHT_ARROW": 2,
+    }.items():
+      self.assertEqual(base[field], value, field)
+    self.assertEqual(objects["LEAD"], 4)
+    self.assertAlmostEqual(objects["LEAD_DISTANCE"], 24.3)
+    self.assertAlmostEqual(objects["LEAD_LATERAL"], 11.6)
+    self.assertAlmostEqual(objects["LEAD_ALT_DISTANCE"], 41.6)
+    ctx.leadTwo = ctx.leadOne
+    self.assertEqual(decoded()[0x162]["LEAD_ALT"], 0)
+    ctx.clusterHud.radarTime -= 300_000_001
+    self.assertEqual(decoded()[0x162]["LEAD"], 0)
+    self.receive("CCNC_0x162", {"LEAD": 6, "LEAD_DISTANCE": 45, "LEAD_LEFT_DISTANCE": 12})
+    ctx.clusterHud.radarTime = self.now
+    self.assertEqual(decoded()[0x162]["LEAD"], 6)
+    self.assertEqual(decoded()[0x162]["LEAD_DISTANCE"], 45)
+    self.assertEqual(decoded()[0x162]["LEAD_LEFT"], 3)
+    self.receive("CCNC_0x162", {"LEAD_LEFT_DISTANCE": 0})
+    self.assertEqual(decoded()[0x162]["LEAD_LEFT"], 0)
+    self.cs.out.canValid = False
+    packets = ClusterDisplay().messages(self.parser, self.cp, self.cc, self.cs, True, self.now, ctx)
+    for address, data, _ in packets:
+      self.assertEqual(data, self.parser.raw_messages[address][1])
+    self.cp.carFingerprint = "KIA_EV6"
+    configure(self.cp, True)
+    self.assertFalse(self.cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SORENTO_CLUSTER)
+
   def test_off_and_unsupported_modes_emit_nothing(self):
     self.receive("CCNC_0x161")
     configure(self.cp, False)
@@ -163,6 +226,7 @@ class TestFormosaCluster(unittest.TestCase):
 
   def test_display_uses_selected_panda_bus_offset(self):
     from opendbc.car import get_safety_config, structs
+
     self.receive("CCNC_0x161")
     self.cp.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput), self.cp.safetyConfigs[0]]
     messages = ClusterDisplay().messages(self.parser, self.cp, self.cc, self.cs, True, self.now)

@@ -4,6 +4,7 @@
 // The original OEM packet remains the source of counters, geometry, faults,
 // sounds and unknown bits. No control-message FIFO or actuation policy changes.
 #define HYUNDAI_FORMOSA_CLUSTER_PARAM 16384U
+#define HYUNDAI_SORENTO_CLUSTER_PARAM 32768U
 #define HYUNDAI_CLUSTER_MAX_AGE_US 150000U
 
 typedef struct {
@@ -15,6 +16,7 @@ typedef struct {
 } HyundaiClusterFrame;
 
 static bool hyundai_formosa_cluster = false;
+static bool hyundai_sorento_cluster = false;
 static HyundaiClusterFrame hyundai_cluster_frames[] = {
   {.addr=0x161U, .len=32U}, {.addr=0x162U, .len=32U}, {.addr=0x1E0U, .len=16U},
   {.addr=0x1EAU, .len=32U}, {.addr=0x200U, .len=8U},
@@ -74,9 +76,24 @@ static uint8_t hyundai_cluster_mask(uint32_t addr, unsigned int byte) {
       case 6U: mask=0x01U; break;
       default: break;
     }
-  } else {
-    // 0x1EA/0x200 fields have not been verified in this branch's DBC.
-    // Follow their original reception unchanged instead of inventing geometry.
+  }
+  if (hyundai_sorento_cluster && (addr == 0x161U)) {
+    // Display-only bits in the Sorento ccNC DBC. Factory alerts, sounds and blind-spot warnings remain RX-owned.
+    static const uint8_t display[32] = {
+      [3]=0xC0U, [4]=0x01U,                                  // LKA icon
+      [8]=0xFCU, [9]=0xFFU,                                  // target and distance
+      [10]=0xF0U, [11]=0xC3U, [12]=0xFFU, [13]=0x01U,        // lane offsets and curvature
+      [23]=0xFFU, [24]=0x0FU,                                // following-distance display
+      [26]=0xF0U, [27]=0xF0U, [28]=0xF0U, [29]=0xFFU, [30]=0x38U, // HDA, nav, LCA, background and car circle
+    };
+    mask |= display[byte];
+  } else if (hyundai_sorento_cluster && (addr == 0x162U)) {
+    static const uint8_t display[32] = {
+      [8]=0xE0U, [9]=0xFFU, [10]=0x7FU, [11]=0xE0U, [12]=0xFFU, [13]=0x7FU, // primary and secondary front geometry
+    };
+    mask |= display[byte];
+  } else if (hyundai_sorento_cluster && (addr == 0x200U) && (byte == 4U)) {
+    mask |= 0x07U; // Sorento TauGapSet
   }
   return mask;
 }
@@ -112,8 +129,9 @@ static void hyundai_cluster_forward(CANPacket_t *msg) {
   }
 }
 
-static safety_config hyundai_cluster_config(safety_config cfg, uint16_t param) {
+static safety_config hyundai_cluster_config(safety_config cfg, uint16_t param, bool ccnc) {
   hyundai_formosa_cluster = GET_FLAG(param, HYUNDAI_FORMOSA_CLUSTER_PARAM) && hyundai_camera_scc && !hyundai_canfd_lka_steer_msg;
+  hyundai_sorento_cluster = hyundai_formosa_cluster && ccnc && GET_FLAG(param, HYUNDAI_SORENTO_CLUSTER_PARAM);
   for (unsigned int i=0U; i<5U; i++) {
     hyundai_cluster_frames[i].valid = false;
   }

@@ -449,7 +449,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     }
   }
 
-  return hyundai_cluster_config(ret, param);
+  return hyundai_cluster_config(ret, param, hyundai_ccnc);
 }
 
 const safety_hooks hyundai_canfd_hooks = {

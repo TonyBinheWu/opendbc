@@ -65,6 +65,7 @@ class CarControllerParams:
 
 
 class HyundaiSafetyFlags(IntFlag):
+  SORENTO_CLUSTER = 1 << 15
   FORMOSA_CLUSTER = 1 << 14
   EV_GAS = 1
   HYBRID_GAS = 2

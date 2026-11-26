@@ -138,7 +138,19 @@ class LeadData:
 
 
 @auto_dataclass
+class ClusterHud:
+  modelTime: int = auto_field()
+  radarTime: int = auto_field()
+  navTime: int = auto_field()
+  leftLine: float = auto_field()
+  rightLine: float = auto_field()
+  changing: int = auto_field()
+  navigating: bool = auto_field()
+
+
+@auto_dataclass
 class CarControlSP:
+  clusterHud: ClusterHud = field(default_factory=ClusterHud)
   mads: 'ModularAssistiveDrivingSystem' = field(default_factory=lambda: ModularAssistiveDrivingSystem())
   params: list['CarControlSP.Param'] = auto_field()
   leadOne: 'LeadData' = field(default_factory=lambda: LeadData())

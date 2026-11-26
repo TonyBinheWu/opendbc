@@ -153,7 +153,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     # *** CAN/CAN FD specific ***
     if self.CP.flags & HyundaiFlags.CANFD:
       can_sends.extend(self.create_canfd_msgs(apply_steer_req, apply_torque, set_speed_in_units, accel,
-                                              stopping, hud_control, CS, CC))
+                                              stopping, hud_control, CS, CC, CC_SP, now_nanos))
     else:
       # Hold torque with induced temporary fault when cutting the actuation bit
       # FIXME: we don't use this with CAN FD?
@@ -221,7 +221,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
 
     return can_sends
 
-  def create_canfd_msgs(self, apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC):
+  def create_canfd_msgs(self, apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC, CC_SP=None, now_nanos=None):
     can_sends = []
 
     lka_steering = self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
@@ -294,6 +294,6 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
             self.last_button_frame = self.frame
 
     if self.CP.flags & DISPLAY_FLAG:
-      can_sends.extend(self.formosa_cluster.messages(CS.formosa_parser, self.CP, CC, CS, self.lfa_icon))
+      can_sends.extend(self.formosa_cluster.messages(CS.formosa_parser, self.CP, CC, CS, self.lfa_icon, now=now_nanos, context=CC_SP))
 
     return can_sends
