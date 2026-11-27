@@ -331,6 +331,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   hyundai_canfd_dynamic_torque = GET_FLAG(param, HYUNDAI_PARAM_CANFD_DYNAMIC_TORQUE);
   hyundai_canfd_rate_rt_active = false;
   const bool hyundai_ccnc = GET_FLAG(param, HYUNDAI_PARAM_CCNC);
+  const bool sorento_camera = hyundai_ccnc && hyundai_camera_scc && !hyundai_canfd_lka_steer_msg && GET_FLAG(param, HYUNDAI_SORENTO_CLUSTER_PARAM);
+  if (sorento_camera) {
+    hyundai_longitudinal = false;
+  }
 
   safety_config ret;
   if (hyundai_longitudinal) {
@@ -449,7 +453,17 @@ static safety_config hyundai_canfd_init(uint16_t param) {
     }
   }
 
-  return hyundai_cluster_config(ret, param, hyundai_ccnc);
+  if (sorento_camera) {
+    // The factory MDPS (0 -> 2), camera HUD and ADRV (2 -> 0) have no host replacements.
+    // A TX entry with check_relay would silently drop the original at its destination.
+    static const CanMsg sorento_tx[] = {
+      HYUNDAI_CANFD_CRUISE_BUTTON_TX_MSGS(2)
+      {0x12A, 0, 16, .check_relay = true},  // LFA
+      HYUNDAI_CANFD_SCC_CONTROL_COMMON_TX_MSGS(0, false)  // existing cancel-only validation
+    };
+    SET_TX_MSGS(sorento_tx, ret);
+  }
+  return hyundai_cluster_config(ret, param, sorento_camera);
 }
 
 const safety_hooks hyundai_canfd_hooks = {

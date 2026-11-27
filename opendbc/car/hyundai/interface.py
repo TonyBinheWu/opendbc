@@ -6,6 +6,7 @@ from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.carstate import CarState
+from opendbc.car.hyundai.formosa_cluster import sorento_camera
 from opendbc.car.hyundai.radar_interface import RadarInterface
 
 from opendbc.sunnypilot.car.hyundai.escc import ESCC_MSG
@@ -90,6 +91,10 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CAMERA_SCC.value
       if ret.flags & HyundaiFlags.CCNC and not ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CCNC.value
+        if sorento_camera(ret):
+          # The factory camera owns SCC and emergency interventions on this topology.
+          ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.SORENTO_CLUSTER.value
+          ret.alphaLongitudinalAvailable = False
 
     else:
       # Shared configuration for non CAN-FD cars

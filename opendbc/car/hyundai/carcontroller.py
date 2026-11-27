@@ -246,8 +246,8 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
                                                         self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT))
 
     # LFA and HDA icons
-    from opendbc.car.hyundai.formosa_cluster import DISPLAY_FLAG
-    if not self.CP.flags & DISPLAY_FLAG and self.frame % 5 == 0 and (not lka_steering or lka_steering_long):
+    from opendbc.car.hyundai.formosa_cluster import DISPLAY_FLAG, sorento_camera
+    if not self.CP.flags & DISPLAY_FLAG and not sorento_camera(self.CP) and self.frame % 5 == 0 and (not lka_steering or lka_steering_long):
       if ccnc_non_hda2:
         can_sends.extend(hyundaicanfd.create_ccnc(self.packer, self.CAN, self.CP.openpilotLongitudinalControl, CC.enabled, CC.hudControl, CC.leftBlinker,
                                                   CC.rightBlinker, CS.msg_161, CS.msg_162, CS.msg_1b5, CS.is_metric, CS.out, CS.main_cruise_enabled,

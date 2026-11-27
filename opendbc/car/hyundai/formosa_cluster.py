@@ -15,6 +15,7 @@ DISPLAY_FLAG = 1 << 30
 SAFETY_FLAG = 1 << 14
 SORENTO_SAFETY_FLAG = 1 << 15
 MESSAGES = {0x161: "CCNC_0x161", 0x162: "CCNC_0x162", 0x1E0: "LFAHDA_CLUSTER", 0x1EA: "ADRV_0x1ea", 0x200: "ADRV_0x200"}
+SORENTO_HUD = (0x161, 0x162)
 MAX_SOURCE_AGE_NS = 150_000_000
 
 
@@ -37,24 +38,29 @@ def configure(CP, enabled):
   CP.flags &= ~DISPLAY_FLAG
   for cfg in CP.safetyConfigs:
     cfg.safetyParam &= ~(SAFETY_FLAG | SORENTO_SAFETY_FLAG)
-  if enabled and supported(CP) and not CP.dashcamOnly and CP.safetyConfigs and CP.safetyConfigs[-1].safetyModel == structs.CarParams.SafetyModel.hyundaiCanfd:
+  if CP.dashcamOnly or not CP.safetyConfigs or CP.safetyConfigs[-1].safetyModel != structs.CarParams.SafetyModel.hyundaiCanfd:
+    return
+  if sorento_camera(CP):
+    CP.safetyConfigs[-1].safetyParam |= SORENTO_SAFETY_FLAG
+  if enabled and supported(CP):
     CP.flags |= DISPLAY_FLAG
     CP.safetyConfigs[-1].safetyParam |= SAFETY_FLAG
-    if sorento_display(CP):
-      CP.safetyConfigs[-1].safetyParam |= SORENTO_SAFETY_FLAG
+
+
+def sorento_camera(cp):
+  from opendbc.car.hyundai.values import HyundaiFlags
+
+  required = HyundaiFlags.CCNC | HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC
+  return cp.carFingerprint == "KIA_SORENTO_2024" and (cp.flags & required) == required and not cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
 
 
 def sorento_display(cp):
-  from opendbc.car.hyundai.values import HyundaiFlags
-
-  return cp.carFingerprint == "KIA_SORENTO_2024" and bool(cp.flags & HyundaiFlags.CCNC) and bool(cp.flags & DISPLAY_FLAG)
+  return bool(cp.flags & DISPLAY_FLAG) and sorento_camera(cp)
 
 
-def sorento_hud(address, value, CP, CC, CS, context, now):
+def sorento_hud(address, value, CC, CS, context, now):
   """Display only current observations. Keep the stock traffic signs, alerts and other object classes."""
   out = CS.out
-  if not out.canValid:
-    return {}
   hud = context.clusterHud if context is not None else None
 
   def fresh(stamp, age):
@@ -80,19 +86,28 @@ def sorento_hud(address, value, CP, CC, CS, context, now):
       LKA_ICON=4 if active else 3 if available else 0,
       HDA_ICON=2 if active and cruise else 1 if available else 0,
       CAR_CIRCLE=1 if cruise else 0,
-      LCA_LEFT_ARROW=2 if CC.leftBlinker or direction < 0 else 0,
-      LCA_RIGHT_ARROW=2 if CC.rightBlinker or direction > 0 else 0,
+      # The Sorento capture uses state 2 while the physical turn signal is on.
+      LCA_LEFT_ARROW=value("LCA_LEFT_ARROW") or (2 if out.leftBlinker else 0),
+      LCA_RIGHT_ARROW=value("LCA_RIGHT_ARROW") or (2 if out.rightBlinker else 0),
     )
     if hud and fresh(hud.navTime, 3_000_000_000) and hud.navigating:
       changes["NAV_ICON"] = 2 if cruise else 1
-    if model:
-      for side, offset, blind, depart, sign in (
-        ("LEFT", hud.leftLine, out.leftBlindspot, CC.hudControl.leftLaneDepart, -1),
-        ("RIGHT", hud.rightLine, out.rightBlindspot, CC.hudControl.rightLaneDepart, 1),
-      ):
-        visible = 0.3 < sign * offset < 4.0
-        changes["LANELINE_" + side] = (4 if depart or blind else 6 if direction == sign else 2) if visible else 1
+    for side, offset, blind, depart, sign in (
+      ("LEFT", hud.leftLine if model else 0, out.leftBlindspot, CC.hudControl.leftLaneDepart, -1),
+      ("RIGHT", hud.rightLine if model else 0, out.rightBlindspot, CC.hudControl.rightLaneDepart, 1),
+    ):
+      visible = 0.3 < sign * offset < 4.0
+      stock = value("LANELINE_" + side)
+      # DBC: 0 = gray (unconfirmed), 1 = hidden. Keep OEM warnings and unknown states.
+      lane = 0
+      if visible:
+        lane = 6 if direction == sign else 2
+      if depart or blind:
+        lane = 4
+      changes["LANELINE_" + side] = lane if stock in (0, 1, 2, 6) else stock
+      if model:
         changes["LCA_" + side + "_ICON"] = (1 if blind else 2 if direction == sign else 4) if active and visible else 0
+    if model:
       width = hud.rightLine - hud.leftLine
       if 2.4 <= width <= 5 and hud.leftLine < 0 < hud.rightLine:
         left = max(0, min(30, round(-30 * hud.leftLine / width)))
@@ -101,20 +116,6 @@ def sorento_hud(address, value, CP, CC, CS, context, now):
       turn = max(-15, min(15, round(out.steeringAngleDeg / 3)))
       # This DBC represents Carrot's direction bit and four magnitude bits as one signed, offset signal.
       changes["LANELINE_CURVATURE"] = 15 + turn if turn >= 0 else abs(turn) - 2
-    if CP.openpilotLongitudinalControl:
-      distance = lead[0] if lead else value("TARGET_DISTANCE") if value("TARGET") and 0.1 <= value("TARGET_DISTANCE") <= 204.5 else 0
-      changes.update(
-        TARGET=int(cruise and distance > 0),
-        TARGET_DISTANCE=distance,
-        DISTANCE_LEAD=(2 if cruise else 1) if distance else 0,
-        DISTANCE_CAR=2 if cruise else int(available),
-        DISTANCE_SPACING=int(cruise),
-        SETSPEED=3 if cruise else int(available),
-        SETSPEED_HUD=3 if cruise else int(available),
-      )
-      speed = CC.hudControl.setSpeed * (3.6 if CS.is_metric else 2.2369363)
-      if available and math.isfinite(speed) and 0 < speed < 255:
-        changes["SETSPEED_SPEED"] = round(speed)
   elif address == 0x162:
     second = target(context.leadTwo) if radar else None
     if lead and second and abs(lead[0] - second[0]) < 3 and abs(lead[1] - second[1]) < 1:
@@ -131,11 +132,6 @@ def sorento_hud(address, value, CP, CC, CS, context, now):
       ):
         if value(kind) == 0 and 0 < value(distance) < maximum:
           changes[kind] = 3
-  elif address == 0x200 and CP.openpilotLongitudinalControl and cruise:
-    # On this Sorento the low three bits of byte four are the factory TauGapSet display field.
-    bars = CC.hudControl.leadDistanceBars
-    if 1 <= bars <= 4:
-      changes["SET_ME_3A"] = (int(value("SET_ME_3A")) & 0xF8) | bars
   return changes
 
 
@@ -166,7 +162,10 @@ class ClusterDisplay:
       return []
     now = time.monotonic_ns() if now is None else now
     output = []
-    for address in MESSAGES:
+    sorento = sorento_display(CP)
+    if sorento and not CS.out.canValid:
+      return []
+    for address in SORENTO_HUD if sorento else MESSAGES:
       item = parser.raw_messages.get(address)
       if item is None:
         continue
@@ -226,10 +225,7 @@ class ClusterDisplay:
         changes.update(LFA_ICON=2 if CC.latActive else 0)
         if CP.openpilotLongitudinalControl:
           changes["HDA_ICON"] = 1 if CC.longActive else 0
-      if sorento_display(CP):
-        if not CS.out.canValid:
-          changes.clear()
-        elif address in (0x161, 0x162, 0x200):
-          changes.update(sorento_hud(address, value, CP, CC, CS, context, now))
+      if sorento:
+        changes.update(sorento_hud(address, value, CC, CS, context, now))
       output.append((address, overlay(parser.dbc, address, raw, changes), CanBus(CP).ECAN))
     return output

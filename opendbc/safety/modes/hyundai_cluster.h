@@ -25,7 +25,8 @@ static CanMsg hyundai_cluster_tx_msgs[64];
 
 static HyundaiClusterFrame *hyundai_cluster_find(uint32_t addr) {
   HyundaiClusterFrame *result = NULL;
-  for (unsigned int i=0U; i<5U; i++) {
+  const unsigned int count = hyundai_sorento_cluster ? 2U : 5U;
+  for (unsigned int i=0U; i<count; i++) {
     if (hyundai_cluster_frames[i].addr == addr) {
       result = &hyundai_cluster_frames[i];
     }
@@ -81,19 +82,18 @@ static uint8_t hyundai_cluster_mask(uint32_t addr, unsigned int byte) {
     // Display-only bits in the Sorento ccNC DBC. Factory alerts, sounds and blind-spot warnings remain RX-owned.
     static const uint8_t display[32] = {
       [3]=0xC0U, [4]=0x01U,                                  // LKA icon
-      [8]=0xFCU, [9]=0xFFU,                                  // target and distance
       [10]=0xF0U, [11]=0xC3U, [12]=0xFFU, [13]=0x01U,        // lane offsets and curvature
-      [23]=0xFFU, [24]=0x0FU,                                // following-distance display
       [26]=0xF0U, [27]=0xF0U, [28]=0xF0U, [29]=0xFFU, [30]=0x38U, // HDA, nav, LCA, background and car circle
     };
+    if ((byte >= 22U) && (byte <= 26U)) {
+      mask = 0U;  // Factory SCC owns the target, gap and set speed at every camera tick.
+    }
     mask |= display[byte];
   } else if (hyundai_sorento_cluster && (addr == 0x162U)) {
     static const uint8_t display[32] = {
       [8]=0xE0U, [9]=0xFFU, [10]=0x7FU, [11]=0xE0U, [12]=0xFFU, [13]=0x7FU, // primary and secondary front geometry
     };
     mask |= display[byte];
-  } else if (hyundai_sorento_cluster && (addr == 0x200U) && (byte == 4U)) {
-    mask |= 0x07U; // Sorento TauGapSet
   }
   return mask;
 }
@@ -118,8 +118,29 @@ static void hyundai_cluster_forward(CANPacket_t *msg) {
     if (((microsecond_timer_get()-frame->updated) >= HYUNDAI_CLUSTER_MAX_AGE_US) || !hyundai_cluster_valid(msg, frame)) {
       frame->valid = false;
     } else {
+      if (hyundai_sorento_cluster && (msg->addr == 0x161U)) {
+        const uint8_t background = msg->data[29] >> 4U;
+        const uint8_t lka_icon = (msg->data[3] >> 6U) | ((msg->data[4] & 1U) << 2U);
+        if ((background == 4U) || (background == 6U) || (lka_icon == 1U)) {
+          return;  // Deliver the camera's current warning screen, even with an older host update cached.
+        }
+      }
       for (unsigned int i=3U; i<frame->len; i++) {
-        const uint8_t mask = hyundai_cluster_mask(msg->addr, i);
+        uint8_t mask = hyundai_cluster_mask(msg->addr, i);
+        if (hyundai_sorento_cluster && (msg->addr == 0x161U)) {
+          // A stock warning or arrow can arrive between two host updates.
+          if (i == 7U) {
+            if ((msg->data[i] & 0x0EU) != 0U) { mask &= 0xF1U; }
+            if ((msg->data[i] & 0x70U) != 0U) { mask &= 0x8FU; }
+          } else if ((i == 10U) || (i == 11U)) {
+            const uint8_t shift = (i == 10U) ? 0U : 2U;
+            const uint8_t lane = (msg->data[i] >> shift) & 0xFU;
+            if ((lane != 0U) && (lane != 1U) && (lane != 2U) && (lane != 6U)) {
+              mask &= (uint8_t)(~(0xFU << shift));
+            }
+          } else {
+          }
+        }
         msg->data[i] = (msg->data[i] & (uint8_t)(~mask)) | (frame->data[i] & mask);
       }
       const uint16_t checksum = hyundai_cluster_checksum(msg);
@@ -129,9 +150,9 @@ static void hyundai_cluster_forward(CANPacket_t *msg) {
   }
 }
 
-static safety_config hyundai_cluster_config(safety_config cfg, uint16_t param, bool ccnc) {
+static safety_config hyundai_cluster_config(safety_config cfg, uint16_t param, bool sorento_camera) {
   hyundai_formosa_cluster = GET_FLAG(param, HYUNDAI_FORMOSA_CLUSTER_PARAM) && hyundai_camera_scc && !hyundai_canfd_lka_steer_msg;
-  hyundai_sorento_cluster = hyundai_formosa_cluster && ccnc && GET_FLAG(param, HYUNDAI_SORENTO_CLUSTER_PARAM);
+  hyundai_sorento_cluster = sorento_camera;
   for (unsigned int i=0U; i<5U; i++) {
     hyundai_cluster_frames[i].valid = false;
   }
@@ -146,7 +167,8 @@ static safety_config hyundai_cluster_config(safety_config cfg, uint16_t param, b
           hyundai_cluster_tx_msgs[i].disable_static_blocking = true;
         }
       }
-      for (unsigned int j=0U; j<5U; j++) {
+      const unsigned int frame_count = sorento_camera ? 2U : 5U;
+      for (unsigned int j=0U; j<frame_count; j++) {
         bool found = false;
         for (int i=0; i<count; i++) {
           found |= (hyundai_cluster_tx_msgs[i].addr == (int)hyundai_cluster_frames[j].addr) && (hyundai_cluster_tx_msgs[i].bus == 0U);

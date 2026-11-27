@@ -31,6 +31,9 @@ class TestHyundaiClusterSync(unittest.TestCase):
 
   def test_every_cluster_uses_original_counter_crc_and_protected_bits(self):
     for param, addr in itertools.product((8 | 16384, 8 | 16384 | 32768, 8 | 1024 | 16384 | 32768), MESSAGES):
+      sorento = bool(param & 1024 and param & 32768)
+      if sorento and addr not in (0x161, 0x162):
+        continue
       self.safety.set_safety_hooks(28, param)
       self.safety.init_tests()
       self.safety.set_timer(1000)
@@ -60,18 +63,14 @@ class TestHyundaiClusterSync(unittest.TestCase):
         0x1EA: (),
         0x200: (),
       }[addr]
-      if (param & 1024) and (param & 32768):
+      if sorento:
+        fields = tuple(f for f in fields if f not in ("SETSPEED_HUD", "DISTANCE", "SETSPEED_SPEED", "SETSPEED"))
         fields += {
           0x161: (
             "LKA_ICON",
-            "TARGET",
-            "TARGET_DISTANCE",
             "LANELINE_LEFT_POSITION",
             "LANELINE_RIGHT_POSITION",
             "LANELINE_CURVATURE",
-            "DISTANCE_SPACING",
-            "DISTANCE_LEAD",
-            "DISTANCE_CAR",
             "HDA_ICON",
             "NAV_ICON",
             "LCA_LEFT_ICON",
@@ -87,13 +86,42 @@ class TestHyundaiClusterSync(unittest.TestCase):
 
       for key in fields:
         sig = self.packer.dbc.addr_to_msg[addr].sigs[key]
+        if sorento and key in ("LCA_LEFT_ARROW", "LCA_RIGHT_ARROW") and get_raw_value(before, sig):
+          continue
+        if sorento and key in ("LANELINE_LEFT", "LANELINE_RIGHT") and get_raw_value(before, sig) not in (0, 1, 2, 6):
+          continue
         set_value(expected, sig, get_raw_value(self.data(host), sig))
-      if addr == 0x200 and (param & 1024) and (param & 32768):
-        expected[4] = (expected[4] & 0xF8) | (self.data(host)[4] & 7)
       expected = overlay(self.packer.dbc, addr, expected, {})
       self.assertEqual(after, expected, (param, hex(addr)))
-      if addr == 0x1EA or (addr == 0x200 and not (param & 1024 and param & 32768)):
+      if addr in (0x1EA, 0x200):
         self.assertEqual(after, before)
+
+  def test_sorento_factory_sources_and_legacy_long_setting(self):
+    for extra in (0, 4, 16384, 16384 | 4):
+      self.safety.set_safety_hooks(28, 8 | 1024 | 32768 | extra)
+      self.safety.init_tests()
+      for addr, source, length in ((0xEA, 0, 24), (0x7C4, 0, 8), (0x1E0, 2, 16), (0x1EA, 2, 32), (0x200, 2, 8), (0x1A0, 2, 32)):
+        data = bytes(range(length))
+        packet = libsafety_py.make_CANPacket(addr, source, data)
+        self.assertEqual(self.safety.safety_fwd_packet_hook(source, packet), 2 - source)
+        self.assertEqual(bytes(libsafety_py.ffi.buffer(packet[0].data, length)), data)
+        self.assertFalse(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, 2 - source, data)))
+      for addr in (0x161, 0x162):
+        self.assertEqual(self.safety.safety_fwd_packet_hook(2, self.packet(addr, 2)), 0)
+        self.assertEqual(self.consume(self.packet(addr, 0)), bool(extra & 16384))
+      self.assertEqual(self.safety.safety_fwd_hook(2, 0x12A), -1)
+      self.safety.set_relay_malfunction(True)
+      self.assertEqual(self.safety.safety_fwd_hook(0, 0xEA), -1)
+
+  def test_sorento_new_camera_warning_takes_priority_over_cached_hud(self):
+    self.safety.set_safety_hooks(28, 8 | 1024 | 16384 | 32768)
+    self.safety.init_tests()
+    self.assertTrue(self.consume(self.packet(0x161, 0, raw=bytes(32), changes={"BACKGROUND": 3, "LKA_ICON": 4})))
+    for warning in ({"BACKGROUND": 4}, {"BACKGROUND": 6}, {"LKA_ICON": 1}):
+      source = self.packet(0x161, 2, raw=bytes(32), changes=warning)
+      original = self.data(source)
+      self.assertEqual(self.safety.safety_fwd_packet_hook(2, source), 0)
+      self.assertEqual(self.data(source), original)
 
   def test_timeout_boundary_wrap_and_missing_host_preserve_original(self):
     for elapsed in (0, 149999, 150000, 150001, 1_000_000):

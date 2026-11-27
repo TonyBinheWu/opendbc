@@ -117,40 +117,40 @@ class TestFormosaCluster(unittest.TestCase):
   def test_sorento_tracks_are_fresh_distinct_and_never_replace_stock_classes(self):
     self.cp.carFingerprint = "KIA_SORENTO_2024"
     self.cp.flags |= int(HyundaiFlags.CCNC)
-    self.cp.openpilotLongitudinalControl = True
     configure(self.cp, True)
     self.assertTrue(self.cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SORENTO_CLUSTER)
     self.cc.hudControl.setSpeed = 20
-    self.cc.longActive = True
     self.cs.out.canValid = True
+    self.cs.out.leftBlinker, self.cs.out.rightBlinker = False, True
     self.cs.out.cruiseState = SimpleNamespace(available=True, enabled=True)
     self.cs.out.steeringAngleDeg = -9
     ctx = structs.CarControlSP()
     ctx.leadOne = structs.LeadData(status=True, radar=True, dRel=24.3, yRel=1.2)
     ctx.leadTwo = structs.LeadData(status=True, modelProb=0.9, dRel=41.6, yRel=-2)
     ctx.clusterHud = structs.ClusterHud(radarTime=self.now, modelTime=self.now, navTime=self.now, navigating=True, leftLine=-1.8, rightLine=1.8, changing=1)
-    self.receive("CCNC_0x161", {"ALERTS_1": 3})
+    self.receive("CCNC_0x161", {"ALERTS_1": 3, "TARGET": 1, "SETSPEED_SPEED": 68})
     self.receive("CCNC_0x162")
     self.receive("LFAHDA_CLUSTER")
     self.receive("ADRV_0x200", {"SET_ME_3A": 0xF9})
 
     def decoded():
       packets = ClusterDisplay().messages(self.parser, self.cp, self.cc, self.cs, True, self.now, ctx)
+      self.assertEqual([p[0] for p in packets], [0x161, 0x162])
       result = CANParser("hyundai_canfd_generated", [(name, 0) for name in MESSAGES.values()], 0)
       result.update([(self.now, packets)])
       return result.vl
 
     view = decoded()
     base, objects = view[0x161], view[0x162]
-    self.assertEqual(view[0x200]["SET_ME_3A"], 0xFB)
     for field, value in {
       "NAV_ICON": 2,
-      "SETSPEED_SPEED": 72,
+      "SETSPEED_SPEED": 68,
       "ALERTS_1": 3,
       "TARGET": 1,
       "CAR_CIRCLE": 1,
       "LANELINE_LEFT_POSITION": 15,
       "LANELINE_RIGHT_POSITION": 15,
+      "LCA_LEFT_ARROW": 0,
       "LCA_RIGHT_ARROW": 2,
     }.items():
       self.assertEqual(base[field], value, field)
@@ -169,10 +169,19 @@ class TestFormosaCluster(unittest.TestCase):
     self.assertEqual(decoded()[0x162]["LEAD_LEFT"], 3)
     self.receive("CCNC_0x162", {"LEAD_LEFT_DISTANCE": 0})
     self.assertEqual(decoded()[0x162]["LEAD_LEFT"], 0)
+    ctx.clusterHud.leftLine = 0
+    self.cs.out.leftBlinker = True  # hazard lights: both sides can be active
+    self.assertEqual(decoded()[0x161]["LANELINE_LEFT"], 0)
+    self.assertEqual(decoded()[0x161]["LCA_LEFT_ARROW"], 2)
+    self.assertEqual(decoded()[0x161]["LCA_RIGHT_ARROW"], 2)
+    self.receive("CCNC_0x161", {"LANELINE_LEFT": 4, "LCA_LEFT_ARROW": 3})
+    ctx.clusterHud.modelTime = 0
+    self.assertEqual(decoded()[0x161]["LANELINE_LEFT"], 4)
+    self.assertEqual(decoded()[0x161]["LCA_LEFT_ARROW"], 3)
+    self.assertEqual(decoded()[0x161]["LANELINE_RIGHT"], 0)
     self.cs.out.canValid = False
     packets = ClusterDisplay().messages(self.parser, self.cp, self.cc, self.cs, True, self.now, ctx)
-    for address, data, _ in packets:
-      self.assertEqual(data, self.parser.raw_messages[address][1])
+    self.assertEqual(packets, [])
     self.cp.carFingerprint = "KIA_EV6"
     configure(self.cp, True)
     self.assertFalse(self.cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SORENTO_CLUSTER)
@@ -196,6 +205,24 @@ class TestFormosaCluster(unittest.TestCase):
       cp = CarInterface.get_params(CAR.HYUNDAI_IONIQ_5, fingerprint, [], False, False, False)
       configure(cp, True)
       self.assertEqual(bool(cp.flags & DISPLAY_FLAG), first and second)
+
+  def test_sorento_camera_retains_factory_cruise_with_legacy_preferences(self):
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.hyundai.interface import CarInterface
+    from opendbc.car.hyundai.values import CAR
+
+    fp = gen_empty_fingerprint()
+    fp[0][0xFA] = 8
+    fp[2].update({0x161: 32, 0x162: 32})
+    for long_requested, display in itertools.product((False, True), repeat=2):
+      cp = CarInterface.get_params(CAR.KIA_SORENTO_2024, fp, [], long_requested, False, False)
+      self.assertTrue(cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SORENTO_CLUSTER)
+      configure(cp, display)
+      self.assertTrue(cp.pcmCruise)
+      self.assertFalse(cp.alphaLongitudinalAvailable or cp.openpilotLongitudinalControl or cp.dashcamOnly)
+      self.assertTrue(cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SORENTO_CLUSTER)
+      self.assertFalse(cp.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LONG)
+      self.assertEqual(bool(cp.safetyConfigs[-1].safetyParam & SAFETY_FLAG), display)
 
   def test_real_controller_retains_steering_and_adds_only_display_packets(self):
     from opendbc.car.hyundai.carcontroller import CarController
