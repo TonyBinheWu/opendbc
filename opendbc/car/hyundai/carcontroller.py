@@ -14,6 +14,7 @@ from opendbc.sunnypilot.car.hyundai.icbm import IntelligentCruiseButtonManagemen
 from opendbc.sunnypilot.car.hyundai.longitudinal.controller import LongitudinalController
 from opendbc.sunnypilot.car.hyundai.lead_data_ext import LeadDataCarController
 from opendbc.sunnypilot.car.hyundai.mads import MadsCarController
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -70,6 +71,7 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.params = CarControllerParams(CP)
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.angle_limit_counter = 0
+    self.waiting_for_camera_lfa = bool(CP_SP.flags & HyundaiFlagsSP.SORENTO_CAMERA_SCC)
     self._sorento_high_angle_cut_logged = False
     self._ccnc_fca_status_last = None
 
@@ -80,6 +82,13 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
     self.cancel_counter = 0
 
   def update(self, CC, CC_SP, CS, now_nanos):
+    if self.waiting_for_camera_lfa:
+      self.waiting_for_camera_lfa = CS.sorento_lfa_warnings is None
+      if self.waiting_for_camera_lfa and CC.latActive:
+        # Carrot waits for the first validated camera template. Keep the torque ramp at zero during that wait.
+        CC = CC.as_builder()
+        CC.latActive = False
+        CC = CC.as_reader()
     EsccCarController.update(self, CS)
     LeadDataCarController.update(self, CC_SP)
     MadsCarController.update(self, self.CP, CC, CC_SP, self.frame)
@@ -238,7 +247,9 @@ class CarController(CarControllerBase, EsccCarController, LeadDataCarController,
         self._ccnc_fca_status_last = fca_state
 
     # steering control
-    can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, apply_steer_req, apply_torque, self.lkas_icon))
+    if not self.waiting_for_camera_lfa:
+      can_sends.extend(hyundaicanfd.create_steering_messages(self.packer, self.CP, self.CAN, CC.enabled, apply_steer_req, apply_torque, self.lkas_icon,
+                                                            CS.sorento_lfa_warnings))
 
     # prevent LFA from activating on LKA steering cars by sending "no lane lines detected" to ADAS ECU
     if self.frame % 5 == 0 and lka_steering:

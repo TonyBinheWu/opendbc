@@ -25,7 +25,7 @@ static CanMsg hyundai_cluster_tx_msgs[64];
 
 static HyundaiClusterFrame *hyundai_cluster_find(uint32_t addr) {
   HyundaiClusterFrame *result = NULL;
-  const unsigned int count = hyundai_sorento_cluster ? 2U : 5U;
+  const unsigned int count = hyundai_sorento_cluster ? 3U : 5U;
   for (unsigned int i=0U; i<count; i++) {
     if (hyundai_cluster_frames[i].addr == addr) {
       result = &hyundai_cluster_frames[i];
@@ -73,7 +73,8 @@ static uint8_t hyundai_cluster_mask(uint32_t addr, unsigned int byte) {
     }
   } else if (addr == 0x1E0U) {
     switch (byte) {
-      case 3U: case 5U: mask=0x80U; break;
+      case 3U: mask=hyundai_sorento_cluster ? 0U : 0x80U; break; // HDA belongs to stock SCC on the Sorento
+      case 5U: mask=0x80U; break;
       case 6U: mask=0x01U; break;
       default: break;
     }
@@ -118,6 +119,9 @@ static void hyundai_cluster_forward(CANPacket_t *msg) {
     if (((microsecond_timer_get()-frame->updated) >= HYUNDAI_CLUSTER_MAX_AGE_US) || !hyundai_cluster_valid(msg, frame)) {
       frame->valid = false;
     } else {
+      if (hyundai_sorento_cluster && (msg->addr == 0x1E0U) && ((msg->data[5] & 0x80U) != 0U) && ((msg->data[6] & 1U) != 0U)) {
+        return;  // Preserve a new OEM LFA state 3, including the camera's popup and sound.
+      }
       if (hyundai_sorento_cluster && (msg->addr == 0x161U)) {
         const uint8_t background = msg->data[29] >> 4U;
         const uint8_t lka_icon = (msg->data[3] >> 6U) | ((msg->data[4] & 1U) << 2U);
@@ -167,7 +171,7 @@ static safety_config hyundai_cluster_config(safety_config cfg, uint16_t param, b
           hyundai_cluster_tx_msgs[i].disable_static_blocking = true;
         }
       }
-      const unsigned int frame_count = sorento_camera ? 2U : 5U;
+      const unsigned int frame_count = sorento_camera ? 3U : 5U;
       for (unsigned int j=0U; j<frame_count; j++) {
         bool found = false;
         for (int i=0; i<count; i++) {

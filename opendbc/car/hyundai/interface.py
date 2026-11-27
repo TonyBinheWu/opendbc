@@ -2,6 +2,7 @@ from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiSafetyFlags
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
+from opendbc.car.hyundai.sorento_radar import TRACK_ADDRS
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
@@ -177,6 +178,23 @@ class CarInterface(CarInterfaceBase):
     cam_can = CanBus(None, fingerprint).CAM
     lka_steering = 0x50 in fingerprint[cam_can] or 0x110 in fingerprint[cam_can]
     CAN = CanBus(None, fingerprint, lka_steering)
+
+    if sorento_camera(stock_cp):
+      camera, powertrain, radar = fingerprint[CAN.CAM], fingerprint[CAN.ECAN], fingerprint[CAN.ACAN]
+      if isinstance(camera, dict) and camera.get(0x12A) == 16 and camera.get(0x1A0) == 32:
+        ret.flags |= HyundaiFlagsSP.SORENTO_CAMERA_SCC
+        # carrot-wip f902de981 selects the transmission's GEAR even if the console also sends GEAR_SHIFTER.
+        if isinstance(powertrain, dict):
+          if powertrain.get(0x40) == 32:
+            stock_cp.flags &= ~HyundaiFlags.CANFD_ALT_GEARS_2.value
+            stock_cp.flags |= HyundaiFlags.CANFD_ALT_GEARS.value
+          elif powertrain.get(0x45) == 24:
+            ret.flags |= HyundaiFlagsSP.CANFD_GEARS_69
+          elif powertrain.get(0x70) == 32:
+            stock_cp.flags &= ~HyundaiFlags.CANFD_ALT_GEARS.value
+            stock_cp.flags |= HyundaiFlags.CANFD_ALT_GEARS_2.value
+        if isinstance(radar, dict) and all(radar.get(addr) == 24 for addr in TRACK_ADDRS):
+          ret.flags |= HyundaiFlagsSP.SORENTO_RADAR_TRACKS
 
     if not stock_cp.flags & HyundaiFlags.CANFD:
       # TODO-SP: add route with ESCC message for process replay

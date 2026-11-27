@@ -4,8 +4,10 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
 from opendbc.car.hyundai.values import DBC
+from opendbc.car.hyundai.sorento_radar import SorentoRadar
 
 from opendbc.sunnypilot.car.hyundai.radar_interface_ext import RadarInterfaceExt
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 RADAR_START_ADDR = 0x500
 RADAR_MSG_COUNT = 32
@@ -29,12 +31,20 @@ class RadarInterface(RadarInterfaceBase, RadarInterfaceExt):
     self.trigger_msg = RADAR_START_ADDR + RADAR_MSG_COUNT - 1
 
     self.radar_off_can = CP.radarUnavailable
+    self.sorento = None
+    if CP_SP.flags & HyundaiFlagsSP.SORENTO_CAMERA_SCC:
+      self.sorento = SorentoRadar(CP, CP_SP.flags & HyundaiFlagsSP.SORENTO_RADAR_TRACKS)
+      self.rcp = self.sorento.tracks or self.sorento.camera
+      self.trigger_msg = max(self.rcp.addresses)
+      return
     self.rcp = get_radar_can_parser(CP)
 
     if self.rcp is None:
       self.initialize_radar_ext(self.trigger_msg)
 
   def update(self, can_strings):
+    if self.sorento is not None:
+      return self.sorento.update(can_strings)
     if self.radar_off_can or (self.rcp is None):
       return super().update(None)
 

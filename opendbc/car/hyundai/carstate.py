@@ -38,7 +38,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     self.main_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
     self.lda_button = 0
 
-    self.gear_msg_canfd = "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
+    self.gear_msg_canfd = "GEAR" if CP_SP.flags & HyundaiFlagsSP.CANFD_GEARS_69 else \
+                          "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
                           "GEAR_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS else \
                           "GEAR_ALT_2" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS_2 else \
                           "GEAR_SHIFTER"
@@ -65,6 +66,7 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
 
     self.cruise_info = {}
     self.msg_161, self.msg_162, self.msg_1b5 = {}, {}, {}
+    self.sorento_lfa_warnings = None
 
     # On some cars, CLU15->CF_Clu_VehicleSpeed can oscillate faster than the dash updates. Sample at 5 Hz
     self.cluster_speed = 0
@@ -240,6 +242,8 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
 
     gear = cp.vl[self.gear_msg_canfd]["GEAR"]
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(gear))
+    if self.CP_SP.flags & HyundaiFlagsSP.CANFD_GEARS_69 and not cp.ts_nanos[self.gear_msg_canfd]["GEAR"]:
+      ret.gearShifter = structs.CarState.GearShifter.unknown
 
     # TODO: figure out positions
     self.parse_wheel_speeds(ret,
@@ -306,6 +310,16 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
                                           else cp_cam.vl["CAM_0x2a4"])
 
     MadsCarState.update_mads_canfd(self, ret, can_parsers)
+    if self.CP_SP.flags & HyundaiFlagsSP.SORENTO_CAMERA_SCC:
+      lfa = cp_cam.vl["LFA"]
+      sample = cp_cam.raw_messages.get(0x12A)
+      if sample is not None and sample[0] > 0 and sample[0] == cp_cam.ts_nanos["LFA"]["COUNTER"] and sample[1][2] == lfa["COUNTER"]:
+        # On this wire format the top bit of the generic icon is the camera's FCA system warning.
+        self.sorento_lfa_warnings = int(lfa["LKA_SysIndReq"]) & 4, int(lfa["LKA_RHLnWrnSta"]) & 1
+      # Bits 64-65 in this camera SCC message are SysFailState in the Carrot DBC.
+      # Include the camera's own failure as well as the TCS inhibit.
+      ret.accFaulted |= bool(self.cruise_info["NEW_SIGNAL_1"])
+      ret.cruiseState.available = ret.cruiseState.available and not ret.accFaulted
 
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
                         *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
@@ -328,10 +342,13 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         # this message is 50Hz but the ECU frequently stops transmitting for ~0.5s
         ("CRUISE_BUTTONS", 1)
       ]
+    sorento = self.CP_SP.flags & HyundaiFlagsSP.SORENTO_CAMERA_SCC
     parsers = {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).CAM),
+      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [("LFA", 100), ("SCC_CONTROL", 50)] if sorento else [], CanBus(CP).CAM),
     }
+    if sorento:
+      parsers[Bus.cam].track_raw_messages(["LFA"])
 
     from opendbc.car.hyundai.formosa_cluster import DISPLAY_FLAG, MESSAGES
     if CP.flags & DISPLAY_FLAG:

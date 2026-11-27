@@ -15,7 +15,7 @@ DISPLAY_FLAG = 1 << 30
 SAFETY_FLAG = 1 << 14
 SORENTO_SAFETY_FLAG = 1 << 15
 MESSAGES = {0x161: "CCNC_0x161", 0x162: "CCNC_0x162", 0x1E0: "LFAHDA_CLUSTER", 0x1EA: "ADRV_0x1ea", 0x200: "ADRV_0x200"}
-SORENTO_HUD = (0x161, 0x162)
+SORENTO_HUD = (0x161, 0x162, 0x1E0)
 MAX_SOURCE_AGE_NS = 150_000_000
 
 
@@ -222,7 +222,8 @@ class ClusterDisplay:
           if value(kind) in (1, 2) and 0 < value(distance) < 204.6:
             changes[kind] = value(kind) + 2
       elif address == 0x1E0:
-        changes.update(LFA_ICON=2 if CC.latActive else 0)
+        # The camera supplies the factory HDA state, popup and chime on the Sorento.
+        changes.update(LFA_ICON=3 if sorento and value("LFA_ICON") == 3 else 2 if CC.latActive else 0)
         if CP.openpilotLongitudinalControl:
           changes["HDA_ICON"] = 1 if CC.longActive else 0
       if sorento:

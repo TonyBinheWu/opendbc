@@ -135,7 +135,7 @@ class TestFormosaCluster(unittest.TestCase):
 
     def decoded():
       packets = ClusterDisplay().messages(self.parser, self.cp, self.cc, self.cs, True, self.now, ctx)
-      self.assertEqual([p[0] for p in packets], [0x161, 0x162])
+      self.assertEqual([p[0] for p in packets], [0x161, 0x162, 0x1E0])
       result = CANParser("hyundai_canfd_generated", [(name, 0) for name in MESSAGES.values()], 0)
       result.update([(self.now, packets)])
       return result.vl
@@ -235,11 +235,13 @@ class TestFormosaCluster(unittest.TestCase):
     controller.packer = self.packer
     controller.formosa_cluster = ClusterDisplay()
     controller.frame = 0
+    controller.waiting_for_camera_lfa = False
     controller.lkas_icon = 1
     controller.lfa_icon = 1
     controller.last_button_frame = 0
     controller.cancel_counter = 0
     self.cs.formosa_parser = self.parser
+    self.cs.sorento_lfa_warnings = None
     self.cc.enabled = True
     self.cc.cruiseControl = SimpleNamespace(cancel=False, resume=False)
     actual = controller.create_canfd_msgs(True, 0, 80, 0, False, self.cc.hudControl, self.cs, self.cc)

@@ -37,7 +37,7 @@ class CanBus(CanBusBase):
     return self._cam
 
 
-def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque, lkas_icon):
+def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque, lkas_icon, camera_warnings=None):
   values = {
     "LKA_OptUsmSta": 2,
     "LKA_SysIndReq": lkas_icon,
@@ -48,6 +48,10 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque,
     "LKA_RcgSta": 0,
     "Damping_Gain": 100,  # can potentially tuned for better perf [3, 200]
   }
+  if camera_warnings is not None:
+    fca_warning, lane_warning = camera_warnings
+    values["LKA_SysIndReq"] = (lkas_icon & 3) | fca_warning
+    values["LKA_RHLnWrnSta"] = lane_warning
 
   ret = []
   if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:

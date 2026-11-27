@@ -32,7 +32,7 @@ class TestHyundaiClusterSync(unittest.TestCase):
   def test_every_cluster_uses_original_counter_crc_and_protected_bits(self):
     for param, addr in itertools.product((8 | 16384, 8 | 16384 | 32768, 8 | 1024 | 16384 | 32768), MESSAGES):
       sorento = bool(param & 1024 and param & 32768)
-      if sorento and addr not in (0x161, 0x162):
+      if sorento and addr not in (0x161, 0x162, 0x1E0):
         continue
       self.safety.set_safety_hooks(28, param)
       self.safety.init_tests()
@@ -86,6 +86,8 @@ class TestHyundaiClusterSync(unittest.TestCase):
 
       for key in fields:
         sig = self.packer.dbc.addr_to_msg[addr].sigs[key]
+        if sorento and addr == 0x1E0 and (key == "HDA_ICON" or get_raw_value(before, sig) == 3):
+          continue
         if sorento and key in ("LCA_LEFT_ARROW", "LCA_RIGHT_ARROW") and get_raw_value(before, sig):
           continue
         if sorento and key in ("LANELINE_LEFT", "LANELINE_RIGHT") and get_raw_value(before, sig) not in (0, 1, 2, 6):
@@ -106,7 +108,7 @@ class TestHyundaiClusterSync(unittest.TestCase):
         self.assertEqual(self.safety.safety_fwd_packet_hook(source, packet), 2 - source)
         self.assertEqual(bytes(libsafety_py.ffi.buffer(packet[0].data, length)), data)
         self.assertFalse(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, 2 - source, data)))
-      for addr in (0x161, 0x162):
+      for addr in (0x161, 0x162, 0x1E0):
         self.assertEqual(self.safety.safety_fwd_packet_hook(2, self.packet(addr, 2)), 0)
         self.assertEqual(self.consume(self.packet(addr, 0)), bool(extra & 16384))
       self.assertEqual(self.safety.safety_fwd_hook(2, 0x12A), -1)
@@ -122,6 +124,11 @@ class TestHyundaiClusterSync(unittest.TestCase):
       original = self.data(source)
       self.assertEqual(self.safety.safety_fwd_packet_hook(2, source), 0)
       self.assertEqual(self.data(source), original)
+    self.assertTrue(self.consume(self.packet(0x1E0, 0, changes={"LFA_ICON": 2})))
+    source = self.packet(0x1E0, 2, changes={"HDA_ICON": 1, "LFA_ICON": 3})
+    original = self.data(source)
+    self.assertEqual(self.safety.safety_fwd_packet_hook(2, source), 0)
+    self.assertEqual(self.data(source), original)
 
   def test_timeout_boundary_wrap_and_missing_host_preserve_original(self):
     for elapsed in (0, 149999, 150000, 150001, 1_000_000):
